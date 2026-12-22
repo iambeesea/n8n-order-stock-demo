@@ -1,0 +1,4 @@
+node_modules/
+pgdata/
+.n8n-data/
+*.log

@@ -1,0 +1,18 @@
+{
+  "name": "n8n-order-stock-demo",
+  "version": "1.0.0",
+  "description": "n8n demo: orders by webhook, stock checks in SQL, a daily data check and error logging",
+  "scripts": {
+    "test": "node scripts/send-test-orders.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@electric-sql/pglite-socket": "^0.3.4",
+    "n8n": "^2.50.15"
+  },
+  "private": true
+}

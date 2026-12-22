@@ -1,0 +1,714 @@
+{
+  "id": "orderStockCheck1",
+  "name": "New order → stock check",
+  "active": false,
+  "nodes": [
+    {
+      "id": "6b302e3c-f0f6-438c-8628-81d314ebd052",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -420
+      ],
+      "parameters": {
+        "content": "## New order → stock check\nReceives an order by webhook, records it once, checks stock with SQL and then reserves it, backorders it or flags it for review. Every path answers the caller with a clear status.\n\n**Statuses:** 400 invalid · 200 duplicate · 201 reserved · 202 backorder · 422 needs review\n\nErrors go to the *Order workflow errors* workflow, which logs them to `workflow_errors`.",
+        "width": 560,
+        "height": 260,
+        "color": 4
+      }
+    },
+    {
+      "id": "5d18f4c3-a9ff-4a4e-ae09-c3e302e2fa30",
+      "name": "New order",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "orders",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "85b248b0-dd50-400c-9540-051cb9647e2d"
+    },
+    {
+      "id": "65fab3c9-0b85-4c4d-919a-308cff899e0e",
+      "name": "Validate order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Clean the incoming order and list every problem, so the caller can fix them all at once.\nconst b = $json.body ?? {};\nconst order = {\n  order_id: String(b.order_id ?? '').trim().toUpperCase(),\n  channel: String(b.channel ?? '').trim().toLowerCase(),\n  customer_email: String(b.customer_email ?? '').trim().toLowerCase(),\n  sku: String(b.sku ?? '').trim().toUpperCase(),\n  qty: Number(b.qty),\n};\n\nconst errors = [];\nif (!/^ORD-\\d+$/.test(order.order_id)) errors.push('order_id must look like ORD-1234');\nif (!['online', 'showroom', 'phone', 'trade'].includes(order.channel))\n  errors.push('channel must be online, showroom, phone or trade');\nif (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(order.customer_email))\n  errors.push('customer_email is not a valid email address');\nif (!order.sku) errors.push('sku is required');\nif (!Number.isInteger(order.qty) || order.qty < 1 || order.qty > 1000)\n  errors.push('qty must be a whole number from 1 to 1000');\n\nreturn { json: { valid: errors.length === 0, errors, order } };"
+      }
+    },
+    {
+      "id": "a4768a63-9666-4afd-90d2-bca17ce1dd5b",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "8c180504-7e20-4826-bdb7-e355fe6092c4",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6df86e88-eca2-4c73-b65e-9125b0c89ed3",
+      "name": "400 Invalid order",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'invalid', errors: $json.errors }, null, 2) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "e7fb9345-0ebf-4ca3-8470-79e9f09e8fcd",
+      "name": "Record order once",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        -20
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Insert the order; a repeated order_id is skipped instead of creating a duplicate.\nwith inserted as (\n  insert into orders (order_id, channel, customer_email, sku, qty)\n  values ($1, $2, $3, $4, $5::int)\n  on conflict (order_id) do nothing\n  returning order_id\n)\nselect $1::text as order_id,\n       exists (select 1 from inserted) as is_new,\n       (select status from orders where order_id = $1::text) as existing_status",
+        "options": {
+          "queryReplacement": "={{ [$json.order.order_id, $json.order.channel, $json.order.customer_email, $json.order.sku, $json.order.qty] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "demoPostgres0001",
+          "name": "Demo Postgres (local)"
+        }
+      }
+    },
+    {
+      "id": "1fc157bd-d8f3-446e-8cb4-ce34674e3ff8",
+      "name": "New order?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "7d756636-8430-4a43-9846-7c294c45d89f",
+              "leftValue": "={{ $json.is_new }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b71b82c7-0464-47fa-ab1d-aeee6d827501",
+      "name": "200 Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'duplicate', order_id: $json.order_id, existing_status: $json.existing_status }, null, 2) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "0b69c87f-9743-4655-9ef8-cbb1c30826c0",
+      "name": "Check stock",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1100,
+        -40
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Stock for one SKU across warehouses, plus what is already on order from suppliers.\nselect p.sku,\n       p.name,\n       p.active,\n       p.reorder_point,\n       coalesce(sum(i.on_hand), 0)::int                as on_hand,\n       coalesce(sum(i.reserved), 0)::int               as reserved,\n       coalesce(sum(i.on_hand - i.reserved), 0)::int   as available,\n       coalesce(max(i.on_hand - i.reserved), 0)::int   as best_single_warehouse,\n       (select coalesce(sum(po.qty), 0)::int\n          from purchase_orders po\n         where po.sku = p.sku and po.status = 'open')  as incoming,\n       (select min(po.expected_date)\n          from purchase_orders po\n         where po.sku = p.sku and po.status = 'open')  as next_delivery\n  from products p\n  left join inventory i on i.sku = p.sku\n where p.sku = $1\n group by p.sku",
+        "options": {
+          "queryReplacement": "={{ [$('Validate order').item.json.order.sku] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "demoPostgres0001",
+          "name": "Demo Postgres (local)"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "2cd0516c-1bcd-4aed-bd98-9ddfb9389d41",
+      "name": "Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -40
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Decide what happens to the order, using the stock figures from the SQL query.\nconst order = $('Validate order').item.json.order;\nconst s = $json; // empty when the SKU is not in the product list\nconst day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : null);\n\nlet decision;\nlet reason;\nif (!s.sku) {\n  decision = 'needs_review';\n  reason = `Unknown SKU ${order.sku}: not in the product list`;\n} else if (!s.active) {\n  decision = 'needs_review';\n  reason = `${s.sku} is discontinued`;\n} else if (s.best_single_warehouse >= order.qty) {\n  decision = 'reserve';\n  reason = `${s.available} available across warehouses`;\n} else {\n  decision = 'backorder';\n  reason =\n    s.available >= order.qty\n      ? `${s.available} available in total, but no single warehouse holds ${order.qty}`\n      : `Only ${Math.max(s.available, 0)} available, ${order.qty} ordered`;\n  reason += s.incoming\n    ? `; ${s.incoming} on order, next delivery ${day(s.next_delivery)}`\n    : '; nothing on order';\n}\n\nconst remainingAfter = s.sku ? s.available - (decision === 'reserve' ? order.qty : 0) : null;\nconst reorderNeeded =\n  decision === 'reserve' && remainingAfter < s.reorder_point && Number(s.incoming) === 0;\n\nreturn {\n  json: {\n    order,\n    stock: s.sku ? s : null,\n    decision,\n    reason,\n    remaining_after: remainingAfter,\n    reorder_needed: reorderNeeded,\n  },\n};"
+      }
+    },
+    {
+      "id": "b6110a3a-2c0f-4e3c-b5d5-74a0de98b7f6",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1540,
+        -40
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "76a8fd01-accc-4654-8832-fcac3d77f943",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "reserve",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reserve"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "ef146709-14e8-4313-9817-da4e0c587ab6",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "backorder",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "backorder"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "c6307c7c-1435-47e0-a65f-2223144be8d2",
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "needs_review",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "needs_review"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f8f5371b-a2cd-4f65-b53b-3b69fc465bde",
+      "name": "Reserve stock",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1780,
+        -240
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Reserve from the warehouse with the most free stock. The guard (on_hand - reserved >= qty)\n-- is checked again here, so two orders arriving together cannot both take the last units.\nwith pick as (\n  select warehouse\n    from inventory\n   where sku = $1 and on_hand - reserved >= $2::int\n   order by on_hand - reserved desc\n   limit 1\n   for update\n), reserved as (\n  update inventory i\n     set reserved = i.reserved + $2::int\n    from pick\n   where i.sku = $1 and i.warehouse = pick.warehouse\n  returning i.warehouse\n)\nupdate orders\n   set status    = case when exists (select 1 from reserved) then 'reserved' else 'backorder' end,\n       warehouse = (select warehouse from reserved)\n where order_id = $3\nreturning order_id, status, warehouse",
+        "options": {
+          "queryReplacement": "={{ [$json.order.sku, $json.order.qty, $json.order.order_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "demoPostgres0001",
+          "name": "Demo Postgres (local)"
+        }
+      }
+    },
+    {
+      "id": "b96d8e67-980f-45b0-8306-40346a0c3de1",
+      "name": "Reserved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        -240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "77928c15-1db5-4df5-9425-7955f392aea2",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "reserved",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a4fcb5e8-118d-4d52-b82d-cc6ec24029bf",
+      "name": "Below reorder point?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        -320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "9b03cb4d-6cc5-4b26-b848-c6cc3812c319",
+              "leftValue": "={{ $('Decide').item.json.reorder_needed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3010984c-b81d-4a8e-8e92-427515293745",
+      "name": "Raise reorder alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2440,
+        -420
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into stock_alerts (kind, sku, order_id, message)\nvalues ('reorder', $1, $2, $3)\nreturning id",
+        "options": {
+          "queryReplacement": "={{ [$('Decide').item.json.order.sku, $('Decide').item.json.order.order_id, `${$('Decide').item.json.order.sku} drops to ${$('Decide').item.json.remaining_after} available (reorder point ${$('Decide').item.json.stock.reorder_point}) with nothing on order`] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "demoPostgres0001",
+          "name": "Demo Postgres (local)"
+        }
+      }
+    },
+    {
+      "id": "9d63b8f6-8daa-4ee8-91f2-54b7258f6e82",
+      "name": "201 Reserved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2660,
+        -320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $('Reserve stock').item.json.status, order_id: $('Reserve stock').item.json.order_id, warehouse: $('Reserve stock').item.json.warehouse, available_after: $('Decide').item.json.remaining_after, reorder_alert: $('Decide').item.json.reorder_needed }, null, 2) }}",
+        "options": {
+          "responseCode": 201
+        }
+      }
+    },
+    {
+      "id": "fe81f9ba-e583-4d82-9648-f04b812eda84",
+      "name": "Backorder and alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2220,
+        -40
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with marked as (\n  update orders set status = 'backorder' where order_id = $1 returning order_id\n)\ninsert into stock_alerts (kind, sku, order_id, message)\nselect 'backorder', $2, order_id, $3 from marked\nreturning id, order_id, message",
+        "options": {
+          "queryReplacement": "={{ [$('Decide').item.json.order.order_id, $('Decide').item.json.order.sku, $('Decide').item.json.decision === 'reserve' ? 'Another order took the last units while this one was being processed' : $('Decide').item.json.reason] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "demoPostgres0001",
+          "name": "Demo Postgres (local)"
+        }
+      }
+    },
+    {
+      "id": "44352ae5-525b-4824-9295-05b2b4c01271",
+      "name": "202 Backorder",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2440,
+        -40
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'backorder', order_id: $json.order_id, reason: $json.message }, null, 2) }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "a2173e8c-bcd2-4104-9568-d8bff9215878",
+      "name": "Flag for review",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1780,
+        160
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with marked as (\n  update orders set status = 'needs_review' where order_id = $1 returning order_id\n)\ninsert into stock_alerts (kind, sku, order_id, message)\nselect 'needs_review', $2, order_id, $3 from marked\nreturning id, order_id, message",
+        "options": {
+          "queryReplacement": "={{ [$json.order.order_id, $json.order.sku, $json.reason] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "demoPostgres0001",
+          "name": "Demo Postgres (local)"
+        }
+      }
+    },
+    {
+      "id": "ec16309c-82be-4e9f-a476-895dcbda1105",
+      "name": "422 Needs review",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        160
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'needs_review', order_id: $json.order_id, reason: $json.message }, null, 2) }}",
+        "options": {
+          "responseCode": 422
+        }
+      }
+    }
+  ],
+  "connections": {
+    "New order": {
+      "main": [
+        [
+          {
+            "node": "Validate order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate order": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Record order once",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "400 Invalid order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record order once": {
+      "main": [
+        [
+          {
+            "node": "New order?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New order?": {
+      "main": [
+        [
+          {
+            "node": "Check stock",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "200 Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check stock": {
+      "main": [
+        [
+          {
+            "node": "Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Reserve stock",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Backorder and alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Flag for review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve stock": {
+      "main": [
+        [
+          {
+            "node": "Reserved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserved?": {
+      "main": [
+        [
+          {
+            "node": "Below reorder point?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Backorder and alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Below reorder point?": {
+      "main": [
+        [
+          {
+            "node": "Raise reorder alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "201 Reserved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Raise reorder alert": {
+      "main": [
+        [
+          {
+            "node": "201 Reserved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backorder and alert": {
+      "main": [
+        [
+          {
+            "node": "202 Backorder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flag for review": {
+      "main": [
+        [
+          {
+            "node": "422 Needs review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Australia/Sydney",
+    "errorWorkflow": "orderErrorLog001"
+  },
+  "pinData": {},
+  "tags": []
+}
